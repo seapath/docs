@@ -15,6 +15,69 @@ Ansible have an additional ruleset because of the legacy branches (`debian-main`
 
 Ansible, `build_debian_iso`, `yocto_bsp` and `meta-seapath` have an additional CI ruleset for the CI
 
+# Yocto release signing (SWUpdate)
+
+Yocto update packages (`.swu`) are signed with CMS. Release builds use the production key. PR and push builds generate a throwaway PKI for each run.
+
+Release signing runs in the `build-and-s3-upload.yml` workflow of [yocto-bsp](https://github.com/seapath/yocto-bsp), which the release orchestration ([`build-release.yml`](https://github.com/seapath/.github/blob/main/.github/workflows/build-release.yml) in `seapath/.github`) dispatches. Its job runs in the `release` GitHub Environment of `yocto-bsp`.
+
+## The release environment
+
+`yocto-bsp` has a `release` environment (Settings → Environments → `release`) configured as follows:
+
+- **No required reviewers**: release jobs start without approval, whether `build-release.yml` or a maintainer triggers them. Do not add reviewers: the orchestrator would wait for an approval and give up after about 6 hours.
+- **Deployment branches**: `wrynose` only, so a modified workflow on another branch cannot get the secrets. Add another LTS branch only once it carries the signing workflow.
+- **Secrets**: each one holds a PEM file encoded with `base64 -w0 <file>`:
+
+| Secret | Content |
+| --- | --- |
+| `SWUPDATE_SIGNER_KEY` | Unencrypted private key of the signing certificate |
+| `SWUPDATE_SIGNER_CERT` | Signing certificate, with `EKU=codeSigning` |
+| `SWUPDATE_INTERMEDIATE_CA_CERT` | Intermediate CA certificate |
+| `SWUPDATE_ROOT_CA_CERT` | Root CA certificate |
+
+The CA private keys are not stored in the `release` environment. Building a release does not need them, and they must stay out of GitHub. The maintainers keep them encrypted and offline.
+
+> The release job runs on the shared `runner-sfl-seapath` runner, which also runs PR builds. Moving it to a dedicated release runner is recommended.
+
+## Production PKI
+
+| Certificate | Common name | Valid until |
+| --- | --- | --- |
+| Root CA | SEAPATH SWUpdate Root CA | 2046-11-28 |
+| Intermediate CA | SEAPATH SWUpdate Intermediate CA | 2036-11-30 |
+| Signing certificate | SEAPATH SWUpdate Signing | 2029-03-07 |
+
+Root CA SHA-256 fingerprint:
+
+```
+49:DE:B8:B0:78:33:68:C6:C4:76:CC:0A:63:F3:72:6A:31:70:FD:72:20:D3:73:27:02:AE:D0:99:21:89:11:28
+```
+
+Users compare it with the fingerprint of the `seapath-<version>-swupdate-root-ca.crt` they download (`openssl x509 -in <file> -noout -fingerprint -sha256`).
+
+## During a release
+
+- `build-release.yml` dispatches the `yocto-bsp` release job and waits about 6 hours at most for it to finish.
+- Before building, the job checks that the signing certificate chains to the root, has `EKU=codeSigning`, matches the key and has not expired. It fails early on any error and shows a warning when the certificate expires within 90 days.
+- Before uploading, it checks the signature of every `.swu` and that the signing key isn't among the release files. It deletes the keys at the end of the job, even if the job fails.
+- Each release publishes `seapath-<version>-swupdate-root-ca.crt` and `seapath-<version>-swupdate-intermediate-ca.crt`. Users verify packages with `scripts/verify-swu-signature.sh` (see the yocto-bsp README).
+
+## Signed release outside GitHub Actions
+
+Put the key material inside the `yocto-bsp` checkout (layout in `keys/README.adoc`) and run:
+
+```bash
+cqfd run tools/make_release.sh --swupdate-keys-dir $PWD/keys/swupdate-keys
+```
+
+The path must be absolute and inside the checkout, because the build container mounts nothing else. Without the option the script uses `keys/swupdate-keys/` and stops if `signer.key` is missing. It never generates keys. It overwrites `seapath.conf` and `keys/ansible_public_ssh_key.pub`.
+
+## Key rotation
+
+- **Signing certificate**: issue a new one under the same intermediate before 2029-03-07, then update the `SWUPDATE_SIGNER_KEY` and `SWUPDATE_SIGNER_CERT` secrets of the `release` environment. Devices need no update.
+- **Root CA**: not supported by the workflow yet. A root rotation needs both roots in the device trust store for a full release cycle, and the workflow installs only one.
+
 # Release procedure
 
 For a new `vX.Y.Z` release:
