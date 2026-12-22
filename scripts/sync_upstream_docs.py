@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import argparse
 import fnmatch
 import io
 import json
@@ -48,6 +47,41 @@ def fetch_tree(repository: str, revision: str) -> list[str]:
     if tree.get("truncated"):
         raise RuntimeError(f"GitHub returned a truncated tree for {repository}@{revision}")
     return [entry["path"] for entry in tree["tree"] if entry.get("type") == "blob"]
+
+
+def resolve_source_revisions(config: dict) -> None:
+    """Resolve each source to a pinned SHA for this build.
+
+    Read the Docs tag builds use an explicit per-version pin. Branch builds
+    follow the configured upstream branch, but resolve it once so every file
+    and generated source link in a build refers to the same commit.
+    """
+    version = os.environ.get("READTHEDOCS_VERSION")
+    version_type = os.environ.get("READTHEDOCS_VERSION_TYPE")
+
+    for source in config["sources"]:
+        revision = source.get("revisions", {}).get(version) if version else None
+        if version_type == "tag":
+            if not revision:
+                raise RuntimeError(
+                    f"No pinned revision for {source['name']} Read the Docs version {version!r}"
+                )
+        elif not revision:
+            repository_url = f"https://github.com/{source['repository']}.git"
+            ref = f"refs/heads/{source['branch']}"
+            result = subprocess.run(
+                ["git", "ls-remote", repository_url, ref],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            revision = result.stdout.split()[0] if result.stdout.strip() else ""
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise RuntimeError(
+                f"Invalid pinned revision for {source['name']} Read the Docs version {version!r}"
+            )
+
+        source["revision"] = revision
 
 
 def render_ansible_module(content: str) -> str:
@@ -290,46 +324,10 @@ def build_vm_manager_sphinx(config: dict) -> None:
     )
 
 
-def refresh_revisions(config: dict) -> bool:
-    changed = False
-    for source in config["sources"]:
-        url = f"https://github.com/{source['repository']}.git"
-        ref = f"refs/heads/{source['branch']}"
-        result = subprocess.run(
-            ["git", "ls-remote", url, ref],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        revision = result.stdout.split()[0] if result.stdout.strip() else ""
-        if len(revision) != 40:
-            raise RuntimeError(f"Could not resolve {url} {ref}")
-        if revision != source["revision"]:
-            print(f"{source['name']}: {source['revision']} -> {revision}")
-            source["revision"] = revision
-            changed = True
-
-    if changed:
-        SOURCE_CONFIG.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    return changed
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--refresh-revisions",
-        action="store_true",
-        help="Update pinned revisions to the current upstream main branches",
-    )
-    args = parser.parse_args()
-
     config = json.loads(SOURCE_CONFIG.read_text(encoding="utf-8"))
     try:
-        if args.refresh_revisions:
-            changed = refresh_revisions(config)
-            if not changed:
-                print("Upstream revisions already current")
-
+        resolve_source_revisions(config)
         written = sync_sources(config)
         build_vm_manager_sphinx(config)
     except (

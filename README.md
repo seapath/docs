@@ -32,10 +32,14 @@ mkdocs build
 
 The generated site is written to `site/`.
 
-The sync step needs network access to GitHub. It fetches the Ansible Galaxy overview, inventory guide, module reference, and every role README, plus the complete Sphinx-built vm_manager documentation, from revisions pinned in `docs/upstream-sources.json`. To update those pins to the current upstream `main` branches and refresh the generated pages, run:
+The sync step needs network access to GitHub. For Read the Docs branch builds and local builds, it resolves each configured upstream branch to a commit once, then fetches the Ansible Galaxy overview, inventory guide, module reference, every role README, and complete Sphinx-built vm_manager documentation from that commit. For Read the Docs tag builds, add a `revisions` map to each source in `docs/upstream-sources.json`, keyed by Read the Docs version:
 
-```bash
-python scripts/sync_upstream_docs.py --refresh-revisions
+```json
+{
+  "revisions": {
+    "1.2.0": "<40-character-upstream-commit-sha>"
+  }
+}
 ```
 
-The Ansible role sidebar is populated from synchronized role pages by `scripts/mkdocs_nav.py`; no per-role navigation edits are needed. Review revision changes and rebuild the site before committing updates. Generated pages under `docs/_generated/` are build output and are not committed.
+Add corresponding pins for each source and release version that Read the Docs builds. Tag builds fail if a matching pin is missing, preventing release documentation from silently tracking `main`. The Ansible role sidebar is populated from synchronized role pages by `scripts/mkdocs_nav.py`; no per-role navigation edits are needed. Generated pages under `docs/_generated/` are build output and are not committed.
